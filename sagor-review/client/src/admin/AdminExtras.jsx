@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { lockScroll } from '../lib/scrollLock.js';
 import { t } from '../lib/i18n.js';
-import { X, Plus, Pencil, Download, Star, EyeOff, Eye, Trash2 } from 'lucide-react';
+import { X, Plus, Pencil, Download, Star, EyeOff, Eye, Trash2, Upload, ImagePlus } from 'lucide-react';
 
+const API = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 const money = (v) => `৳${Number(v || 0).toLocaleString('en-BD')}`;
 const fmt = (d) => (d ? new Date(d).toLocaleString() : '—');
 const input = 'mt-1 w-full rounded-lg border p-2.5 text-sm';
@@ -10,7 +11,7 @@ const btn = 'rounded-lg border px-3 py-2 text-sm hover:bg-slate-50';
 const btnPrimary = 'rounded-lg bg-[#15372b] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60';
 const card = 'rounded-xl border bg-white p-5';
 
-export const EXTRA_PAGES = ['coupons', 'inventory', 'reports', 'reviews', 'staff'];
+export const EXTRA_PAGES = ['coupons', 'inventory', 'reports', 'reviews', 'staff', 'categories'];
 
 function Modal({ title, onClose, children, wide, printable }) {
   const closeRef = useLatest(onClose);
@@ -410,5 +411,116 @@ export function AdminExtras({ page, request, setError, setSuccess, download }) {
   if (page === 'reports') return <Reports {...props} download={download} />;
   if (page === 'reviews') return <Reviews {...props} />;
   if (page === 'staff') return <Staff {...props} />;
+  if (page === 'categories') return <Categories {...props} />;
   return null;
+}
+
+
+/* -------------------------------------------------------------------- Product images */
+export function ProductImages({ urls = [], onChange, token }) {
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const [link, setLink] = useState('');
+  const MAX = 8;
+  async function pick(e) {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length) return;
+    if (urls.length + files.length > MAX) { setErr(`Maximum ${MAX} images per product`); return; }
+    setBusy(true); setErr('');
+    try {
+      const f = new FormData(); files.forEach((x) => f.append('images', x));
+      const r = await fetch(`${API}/admin/uploads/product-images`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: f });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Upload failed');
+      onChange([...urls, ...d.urls]);
+    } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
+  }
+  function addLink() {
+    const v = link.trim(); if (!v) return;
+    if (!/^https?:\/\//i.test(v)) { setErr('Image link must start with http:// or https://'); return; }
+    if (urls.length >= MAX) { setErr(`Maximum ${MAX} images per product`); return; }
+    setErr(''); onChange([...urls, v]); setLink('');
+  }
+  const makeMain = (i) => onChange([urls[i], ...urls.filter((_, k) => k !== i)]);
+  const remove = (i) => onChange(urls.filter((_, k) => k !== i));
+  return (
+    <div className="sm:col-span-2">
+      <p className="text-sm">Product images <span className="text-xs text-slate-500">(first image is the main one · JPG/PNG/WebP · up to {MAX})</span></p>
+      <div className="mt-2 flex flex-wrap gap-3">
+        {urls.map((u, i) => (
+          <div key={u + i} className="relative h-24 w-24 overflow-hidden rounded-lg border bg-slate-50">
+            <img src={u} alt="" className="h-full w-full object-cover" />
+            {i === 0 && <span className="absolute left-1 top-1 rounded bg-[#15372b] px-1.5 py-0.5 text-[10px] text-white">Main</span>}
+            <button type="button" aria-label="Remove image" onClick={() => remove(i)} className="absolute right-1 top-1 rounded-full bg-white/90 p-1 text-red-600"><X size={12} /></button>
+            {i !== 0 && <button type="button" onClick={() => makeMain(i)} className="absolute inset-x-0 bottom-0 bg-black/55 py-0.5 text-[10px] text-white">Make main</button>}
+          </div>
+        ))}
+        {urls.length < MAX && (
+          <label className={`flex h-24 w-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed text-xs text-slate-500 hover:bg-slate-50 ${busy ? 'opacity-60' : ''}`}>
+            {busy ? 'Uploading…' : <><ImagePlus size={20} />Upload</>}
+            <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" disabled={busy} onChange={pick} />
+          </label>
+        )}
+      </div>
+      <div className="mt-3 flex gap-2"><input className={`${input} mt-0`} placeholder="…or paste an image link (https://…)" value={link} onChange={(e) => setLink(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } }} /><button type="button" onClick={addLink} className={btn}>Add</button></div>
+      {err && <p className="mt-2 text-sm text-red-600">{err}</p>}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------- Categories */
+const slugify = (v) => String(v || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const emptyCategory = { name: '', slug: '', parent_id: '', description: '', sort_order: '0', is_active: true };
+function Categories({ request, setError, setSuccess }) {
+  const [data, reload] = useLoad(request, '/admin/categories', setError);
+  const [form, setForm] = useState(null); const [editId, setEditId] = useState(null); const [busy, setBusy] = useState(false); const [slugTouched, setSlugTouched] = useState(false);
+  const list = data?.categories || [];
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  // A category may not become its own parent or move under one of its descendants.
+  const descendants = (id) => { const out = new Set([id]); let grew = true; while (grew) { grew = false; for (const c of list) if (c.parent_id && out.has(c.parent_id) && !out.has(c.id)) { out.add(c.id); grew = true; } } return out; };
+  const blocked = editId ? descendants(editId) : new Set();
+  const edit = (c) => { setEditId(c.id); setSlugTouched(true); setForm({ name: c.name, slug: c.slug, parent_id: c.parent_id ? String(c.parent_id) : '', description: c.description || '', sort_order: String(c.sort_order ?? 0), is_active: Boolean(c.is_active) }); };
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    try {
+      const body = { name: form.name.trim(), slug: (form.slug || slugify(form.name)).trim(), parent_id: form.parent_id ? Number(form.parent_id) : null, description: form.description.trim() || null, sort_order: Number(form.sort_order || 0), is_active: form.is_active };
+      if (!/^[a-z0-9-]{2,}$/.test(body.slug)) throw new Error('Slug must be lowercase letters, numbers and dashes (at least 2 characters)');
+      await request(editId ? `/admin/categories/${editId}` : '/admin/categories', { method: editId ? 'PUT' : 'POST', body: JSON.stringify(body) });
+      setSuccess(editId ? 'Category updated' : 'Category created'); setForm(null); setEditId(null); reload();
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  async function toggle(c) {
+    try { await request(`/admin/categories/${c.id}`, { method: 'PUT', body: JSON.stringify({ name: c.name, slug: c.slug, parent_id: c.parent_id || null, description: c.description || null, sort_order: Number(c.sort_order || 0), is_active: !c.is_active }) }); reload(); } catch (e) { setError(e.message); }
+  }
+  async function remove(c) {
+    const n = Number(c.product_count || 0);
+    if (!window.confirm(`Delete category "${c.name}"?${n ? ` ${n} product(s) will become uncategorised.` : ''} Sub-categories will become top-level.`)) return;
+    try { await request(`/admin/categories/${c.id}`, { method: 'DELETE' }); setSuccess('Category deleted'); reload(); } catch (e) { setError(e.message); }
+  }
+  const byParent = (pid) => list.filter((c) => (c.parent_id || null) === pid);
+  const rows = []; const walk = (pid, depth) => byParent(pid).forEach((c) => { rows.push({ c, depth }); walk(c.id, depth + 1); }); walk(null, 0);
+  const seen = new Set(rows.map((r) => r.c.id)); list.forEach((c) => { if (!seen.has(c.id)) rows.push({ c, depth: 0 }); });
+  return (
+    <div className={card}>
+      <div className="flex items-center justify-between"><h2 className="font-semibold">Categories</h2><button onClick={() => { setEditId(null); setSlugTouched(false); setForm(emptyCategory); }} className={`${btnPrimary} flex items-center gap-2`}><Plus size={15} /> New category</button></div>
+      <div className="mt-4 overflow-x-auto"><table className="rtable w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Name', 'Slug', 'Products', 'Order', 'Status', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+        {rows.map(({ c, depth }) => <tr key={c.id} className="border-t">
+          <td className="p-3"><span style={{ paddingLeft: depth * 18 }}>{depth > 0 && '↳ '}<b>{c.name}</b></span>{c.description && <span className="block text-xs text-slate-500" style={{ paddingLeft: depth * 18 }}>{c.description}</span>}</td>
+          <td className="p-3 font-mono text-xs">{c.slug}</td><td className="p-3">{c.product_count ?? 0}</td><td className="p-3">{c.sort_order}</td>
+          <td className="p-3"><button onClick={() => toggle(c)} className={`rounded-full px-2.5 py-1 text-xs font-semibold ${c.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>{c.is_active ? 'Active' : 'Hidden'}</button></td>
+          <td className="p-3"><div className="flex gap-1"><button onClick={() => edit(c)} className="rounded-lg p-2 hover:bg-slate-100" aria-label="Edit category"><Pencil size={15} /></button><button onClick={() => remove(c)} className="rounded-lg p-2 text-red-600 hover:bg-red-50" aria-label="Delete category"><Trash2 size={15} /></button></div></td></tr>)}
+      </tbody></table>{data && !list.length && <p className="p-4 text-sm text-slate-500">No categories yet. Click “New category”.</p>}</div>
+      {form && (
+        <Modal title={editId ? 'Edit category' : 'New category'} onClose={() => setForm(null)}>
+          <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
+            <label className="text-sm">Name<input required className={input} value={form.name} onChange={(e) => { set('name', e.target.value); if (!slugTouched) set('slug', slugify(e.target.value)); }} /></label>
+            <label className="text-sm">Slug (used in URLs)<input required className={`${input} font-mono`} value={form.slug} onChange={(e) => { setSlugTouched(true); set('slug', e.target.value); }} placeholder="men-shirts" /></label>
+            <label className="text-sm">Parent category<select className={input} value={form.parent_id} onChange={(e) => set('parent_id', e.target.value)}><option value="">None (top level)</option>{list.filter((c) => !blocked.has(c.id)).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+            <label className="text-sm">Sort order<input type="number" className={input} value={form.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></label>
+            <label className="text-sm sm:col-span-2">Description<textarea rows="2" className={input} value={form.description} onChange={(e) => set('description', e.target.value)} /></label>
+            <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={form.is_active} onChange={(e) => set('is_active', e.target.checked)} /> Visible in the store</label>
+            <div className="flex justify-end gap-3 sm:col-span-2"><button type="button" className={btn} onClick={() => setForm(null)}>Cancel</button><button disabled={busy} className={btnPrimary}>{busy ? 'Saving…' : 'Save category'}</button></div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
 }

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { pool } from '../config/database.js';
 import { requireAuth, requireActiveUser } from '../middleware/auth.js';
 import { env } from '../config/env.js';
+import { notifyOrderLater } from '../services/notify.js';
 import { loadStoreSettings, computeShipping, computeDiscount, normalizeCouponCode, round2 } from '../services/pricing.js';
 import { releaseOrderResources } from '../services/orderStock.js';
 
@@ -172,6 +173,7 @@ router.post('/orders',async(req,res,next)=>{
     await conn.execute("INSERT INTO payments(order_id,provider,amount,currency,payment_status) VALUES(?,?,?,'BDT',?)",[order.insertId,parsed.data.payment_method,total,parsed.data.payment_method==='sslcommerz'?'pending':'unpaid']);
     await conn.execute("INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,'pending','Order placed','customer')",[order.insertId]);
     await conn.execute('DELETE FROM cart_items WHERE cart_id=?',[cart.id]);await conn.commit();
+    notifyOrderLater(order.insertId,'placed');
     if(parsed.data.payment_method==='sslcommerz'){
       try { const session=await launchSslCommerz({orderId:order.insertId,orderNumber,total,userId:req.user.sub,customerName:parsed.data.customer_name,customerPhone:parsed.data.customer_phone});
         return res.status(201).json({order_number:orderNumber,order_id:order.insertId,total,discount_amount:discount,shipping_fee:shipping,payment_url:session.GatewayPageURL,payment_method:'sslcommerz',message:'Redirecting to secure payment'});

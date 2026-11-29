@@ -1,3 +1,4 @@
+import { notifyOrderLater } from '../services/notify.js';
 import { Router } from 'express';
 import { pool } from '../config/database.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
@@ -26,7 +27,8 @@ router.post('/orders/:id/steadfast', requirePermission('orders.manage'), async (
       `INSERT INTO shipments(order_id,courier_name,tracking_number,consignment_id,shipment_status,shipped_at) VALUES(?,'Steadfast',?,?,'pending',NOW())`,
       [order.id, tracking, String(cid)]
     );
-    await pool.execute("UPDATE orders SET order_status='shipped' WHERE id=? AND order_status IN ('confirmed','processing')", [order.id]);
+    const [shipUp] = await pool.execute("UPDATE orders SET order_status='shipped' WHERE id=? AND order_status IN ('confirmed','processing')", [order.id]);
+    if (shipUp.affectedRows) notifyOrderLater(order.id, 'shipped');
     await pool.execute("INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,'courier_booked',?,'steadfast')", [order.id, `Steadfast parcel booked. Consignment: ${cid}`]);
     res.status(201).json({ message: 'Steadfast shipment created', consignment_id: cid, tracking_number: tracking, courier });
   } catch (e) { next(e); }
@@ -46,7 +48,7 @@ router.post('/orders/:id/refresh', requirePermission('orders.manage'), async (re
     if (!lastEvent || lastEvent.status !== `courier_${status}` || lastEvent.note !== `Steadfast status: ${raw}`) {
       await pool.execute("INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,?,?,'steadfast')", [shipment.order_id, `courier_${status}`, `Steadfast status: ${raw}`]);
     }
-    if (status === 'delivered') await pool.execute("UPDATE orders SET order_status='delivered' WHERE id=? AND order_status='shipped'", [shipment.order_id]);
+    if (status === 'delivered') { const [delUp] = await pool.execute("UPDATE orders SET order_status='delivered' WHERE id=? AND order_status='shipped'", [shipment.order_id]); if (delUp.affectedRows) notifyOrderLater(shipment.order_id, 'delivered'); }
     res.json({ message: 'Courier tracking refreshed', status, live });
   } catch (e) { next(e); }
 });

@@ -1,3 +1,4 @@
+import { notifyOrderLater } from '../services/notify.js';
 import { Router } from 'express';
 import { pool } from '../config/database.js';
 import { validateSslCommerzPayment } from '../services/sslcommerz.js';
@@ -19,6 +20,9 @@ async function processCallback(req,res){
         await pool.execute(`UPDATE payments SET payment_status='paid',paid_at=COALESCE(paid_at,NOW()) WHERE id=?`,[payment.id]);
         await pool.execute(`UPDATE orders SET order_status=IF(order_status='pending','confirmed',order_status) WHERE id=?`,[payment.order_id]);
         await pool.execute(`INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,'payment_paid','SSLCOMMERZ payment verified','payment_gateway')`,[payment.order_id]);
+        const [[after]]=await pool.execute('SELECT order_status FROM orders WHERE id=?',[payment.order_id]);
+        if(after?.order_status==='cancelled') await pool.execute(`INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,'payment_after_cancel','Payment received after the order was cancelled (auto-expiry). Refund the customer or re-create the order.','payment_gateway')`,[payment.order_id]);
+        else notifyOrderLater(payment.order_id,'confirmed');
       }
       return finish(`${env.CLIENT_ORIGIN}/?payment=success&order=${encodeURIComponent(payment.order_number)}`);
     }
