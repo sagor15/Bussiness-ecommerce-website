@@ -1,0 +1,332 @@
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { X, Plus, Pencil, Download, Star, EyeOff, Eye, Trash2 } from 'lucide-react';
+
+const money = (v) => `৳${Number(v || 0).toLocaleString('en-BD')}`;
+const fmt = (d) => (d ? new Date(d).toLocaleString() : '—');
+const input = 'mt-1 w-full rounded-lg border p-2.5 text-sm';
+const btn = 'rounded-lg border px-3 py-2 text-sm hover:bg-slate-50';
+const btnPrimary = 'rounded-lg bg-[#15372b] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60';
+const card = 'rounded-xl border bg-white p-5';
+
+export const EXTRA_PAGES = ['coupons', 'inventory', 'reports', 'reviews', 'staff'];
+
+function Modal({ title, onClose, children, wide }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className={`max-h-[92vh] w-full ${wide ? 'max-w-3xl' : 'max-w-xl'} overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl`}>
+        <div className="mb-5 flex items-center justify-between">
+          <h2 className="text-xl font-semibold">{title}</h2>
+          <button type="button" onClick={onClose} className="rounded-lg p-2 hover:bg-slate-100"><X /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* Shared hook: load a resource and expose reload(). */
+// `request` is re-created on every parent render, so it is kept in a ref to avoid reload loops.
+function useLatest(value) { const ref = useRef(value); ref.current = value; return ref; }
+function useLoad(request, path, setError) {
+  const [data, setData] = useState(null);
+  const req = useLatest(request);
+  const reload = useCallback(async () => {
+    try { setData(await req.current(path)); } catch (e) { setError(e.message); setData({}); }
+  }, [req, path, setError]);
+  useEffect(() => { reload(); }, [reload]);
+  return [data, reload];
+}
+
+/* ------------------------------------------------------------ Dashboard add-ons */
+export function DashboardExtras({ data, onNavigate }) {
+  const days = data.dailySales || [];
+  const max = Math.max(1, ...days.map((d) => Number(d.revenue || 0)));
+  return (
+    <div className="mt-6 grid gap-5 xl:grid-cols-3">
+      <div className={`${card} xl:col-span-2`}>
+        <h2 className="font-semibold">Sales · last 30 days</h2>
+        {days.length === 0 ? <p className="mt-4 text-sm text-slate-500">No sales in the last 30 days.</p> : (
+          <div className="mt-5 flex h-40 items-end gap-1" role="img" aria-label="Daily sales bars">
+            {days.map((d) => (
+              <div key={String(d.day)} className="group relative flex-1 rounded-t bg-[#15372b]/80 hover:bg-[#15372b]" style={{ height: `${Math.max(4, (Number(d.revenue) / max) * 100)}%` }}>
+                <span className="pointer-events-none absolute -top-9 left-1/2 hidden -translate-x-1/2 whitespace-nowrap rounded bg-black px-2 py-1 text-[10px] text-white group-hover:block">
+                  {String(d.day).slice(0, 10)} · {money(d.revenue)} · {d.orders_count} orders
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className={card}>
+        <h2 className="font-semibold">Orders by status</h2>
+        <div className="mt-4 space-y-2 text-sm">
+          {(data.ordersByStatus || []).map((s) => (
+            <div key={s.status} className="flex justify-between"><span className="capitalize">{s.status}</span><strong>{s.count}</strong></div>
+          ))}
+          {!data.ordersByStatus?.length && <p className="text-slate-500">No orders yet.</p>}
+        </div>
+      </div>
+      <div className={`${card} xl:col-span-3`}>
+        <div className="flex items-center justify-between">
+          <h2 className="font-semibold">Low stock (5 or fewer)</h2>
+          {onNavigate && <button onClick={() => onNavigate('inventory')} className="text-xs font-semibold text-[#94743e]">Manage stock →</button>}
+        </div>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {(data.lowStockProducts || []).map((p) => (
+            <div key={p.id} className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+              <p className="truncate font-medium">{p.name}</p>
+              <p className="text-xs text-slate-600">{p.sku} · <strong className="text-red-700">{p.stock_quantity} left</strong></p>
+            </div>
+          ))}
+          {!data.lowStockProducts?.length && <p className="text-sm text-slate-500">All published products are well stocked.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ Order detail */
+export function OrderDetailModal({ id, request, onClose }) {
+  const [d, setD] = useState(null); const [err, setErr] = useState('');
+  const req = useLatest(request);
+  useEffect(() => { req.current(`/admin/orders/${id}`).then(setD).catch((e) => setErr(e.message)); }, [id, req]);
+  const addr = d && (typeof d.order.shipping_address === 'string' ? JSON.parse(d.order.shipping_address) : d.order.shipping_address);
+  return (
+    <Modal title={d ? `Order ${d.order.order_number}` : 'Order'} onClose={onClose} wide>
+      {err && <p className="text-sm text-red-600">{err}</p>}
+      {!d && !err && <p className="text-sm text-slate-500">Loading…</p>}
+      {d && (
+        <div className="space-y-5 text-sm">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div><p className="text-xs uppercase text-slate-500">Customer</p><p className="font-medium">{d.order.customer_name}</p><p>{d.order.customer_phone}</p><p className="text-slate-500">{d.order.customer_email}</p></div>
+            <div><p className="text-xs uppercase text-slate-500">Deliver to</p><p>{[addr?.address_line, addr?.upazila, addr?.district, addr?.division].filter(Boolean).join(', ')}</p></div>
+          </div>
+          <table className="w-full text-left"><thead className="bg-slate-50"><tr>{['Item', 'SKU', 'Price', 'Qty', 'Total'].map((h) => <th key={h} className="p-2">{h}</th>)}</tr></thead>
+            <tbody>{d.items.map((i, k) => <tr key={k} className="border-t"><td className="p-2">{i.product_name}</td><td className="p-2 text-slate-500">{i.sku}</td><td className="p-2">{money(i.unit_price)}</td><td className="p-2">{i.quantity}</td><td className="p-2">{money(i.line_total)}</td></tr>)}</tbody></table>
+          <div className="ml-auto max-w-xs space-y-1">
+            <div className="flex justify-between"><span>Subtotal</span><span>{money(d.order.subtotal)}</span></div>
+            {Number(d.order.discount_amount) > 0 && <div className="flex justify-between text-emerald-700"><span>Discount{d.order.coupon_code ? ` (${d.order.coupon_code})` : ''}</span><span>−{money(d.order.discount_amount)}</span></div>}
+            <div className="flex justify-between"><span>Delivery</span><span>{money(d.order.shipping_fee)}</span></div>
+            <div className="flex justify-between border-t pt-1 text-base font-bold"><span>Total</span><span>{money(d.order.grand_total)}</span></div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div><p className="text-xs uppercase text-slate-500">Payment</p>{d.payments.map((p, k) => <p key={k}>{p.provider === 'sslcommerz' ? 'SSLCOMMERZ' : 'Cash on delivery'} · {p.payment_status}{p.paid_at ? ` · ${fmt(p.paid_at)}` : ''}</p>)}</div>
+            <div><p className="text-xs uppercase text-slate-500">Courier</p>{d.shipments.length ? d.shipments.map((s, k) => <p key={k}>{s.courier_name} · {s.tracking_number || s.consignment_id} · {s.shipment_status}</p>) : <p className="text-slate-500">Not booked</p>}</div>
+          </div>
+          <div>
+            <p className="mb-2 text-xs uppercase text-slate-500">Timeline</p>
+            <div className="space-y-2">{d.events.map((e, k) => <div key={k} className="border-l-2 border-[#d9c69e] pl-3"><p className="font-medium capitalize">{String(e.status).replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{e.note} · {e.source} · {fmt(e.created_at)}</p></div>)}</div>
+          </div>
+          <div className="flex justify-end"><button className={btn} onClick={() => window.print()}>Print</button></div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ---------------------------------------------------------------- Customer detail */
+export function CustomerDetailModal({ id, request, onClose, onChanged, setError, setSuccess }) {
+  const [d, setD] = useState(null);
+  const req = useLatest(request);
+  const load = useCallback(() => req.current(`/admin/customers/${id}`).then(setD).catch((e) => setError(e.message)), [id, req, setError]);
+  useEffect(() => { load(); }, [load]);
+  async function toggle() {
+    const next = d.customer.status === 'active' ? 'suspended' : 'active';
+    if (!window.confirm(next === 'suspended' ? 'Suspend this customer? They will be blocked from ordering.' : 'Reactivate this customer?')) return;
+    try { await request(`/admin/customers/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status: next }) }); setSuccess(`Customer ${next}`); await load(); onChanged?.(); } catch (e) { setError(e.message); }
+  }
+  return (
+    <Modal title={d?.customer.full_name || 'Customer'} onClose={onClose}>
+      {!d ? <p className="text-sm text-slate-500">Loading…</p> : (
+        <div className="space-y-4 text-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div><p>{d.customer.email}</p><p className="text-slate-500">{d.customer.phone || 'No phone'} · joined {fmt(d.customer.created_at)}</p></div>
+            <button onClick={toggle} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${d.customer.status === 'active' ? 'border-red-200 text-red-700' : 'border-emerald-300 text-emerald-700'}`}>{d.customer.status === 'active' ? 'Suspend' : 'Reactivate'}</button>
+          </div>
+          <p>Status: <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold">{d.customer.status}</span></p>
+          <div><p className="mb-2 text-xs uppercase text-slate-500">Saved addresses</p>{d.addresses.length ? d.addresses.map((a, k) => <p key={k} className="border-b py-1">{a.recipient_name}, {a.address_line}, {a.upazila}, {a.district}{a.is_default ? ' · default' : ''}</p>) : <p className="text-slate-500">None</p>}</div>
+          <div><p className="mb-2 text-xs uppercase text-slate-500">Orders</p>{d.orders.length ? d.orders.map((o) => <div key={o.id} className="flex justify-between border-b py-1"><span>{o.order_number} · {o.order_status}</span><span>{money(o.grand_total)}</span></div>) : <p className="text-slate-500">No orders</p>}</div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ---------------------------------------------------------------------- Coupons */
+const emptyCoupon = { code: '', description: '', discount_type: 'percentage', discount_value: '', minimum_order: '0', max_discount: '', usage_limit: '', per_user_limit: '1', starts_at: '', expires_at: '', is_active: true };
+const toLocalInput = (v) => (v ? new Date(v).toISOString().slice(0, 16) : '');
+function Coupons({ request, setError, setSuccess }) {
+  const [data, reload] = useLoad(request, '/admin/coupons', setError);
+  const [form, setForm] = useState(null); const [editId, setEditId] = useState(null); const [busy, setBusy] = useState(false);
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const edit = (c) => { setEditId(c.id); setForm({ ...emptyCoupon, ...c, description: c.description || '', max_discount: c.max_discount ?? '', usage_limit: c.usage_limit ?? '', starts_at: toLocalInput(c.starts_at), expires_at: toLocalInput(c.expires_at), is_active: Boolean(c.is_active), discount_value: String(c.discount_value), minimum_order: String(c.minimum_order), per_user_limit: String(c.per_user_limit) }); };
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    try {
+      const body = { ...form, discount_value: Number(form.discount_value), minimum_order: Number(form.minimum_order || 0), max_discount: form.max_discount === '' ? null : Number(form.max_discount), usage_limit: form.usage_limit === '' ? null : Number(form.usage_limit), per_user_limit: Number(form.per_user_limit || 0), starts_at: form.starts_at || null, expires_at: form.expires_at || null };
+      await request(editId ? `/admin/coupons/${editId}` : '/admin/coupons', { method: editId ? 'PUT' : 'POST', body: JSON.stringify(body) });
+      setSuccess('Coupon saved'); setForm(null); setEditId(null); reload();
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  async function toggle(c) { try { await request(`/admin/coupons/${c.id}/active`, { method: 'PATCH', body: JSON.stringify({ is_active: !c.is_active }) }); reload(); } catch (e) { setError(e.message); } }
+  return (
+    <div className={card}>
+      <div className="flex items-center justify-between"><h2 className="font-semibold">Coupons</h2><button onClick={() => { setEditId(null); setForm(emptyCoupon); }} className={`${btnPrimary} flex items-center gap-2`}><Plus size={15} /> New coupon</button></div>
+      <div className="mt-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Code', 'Discount', 'Min order', 'Used', 'Valid until', 'Status', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+        {(data?.coupons || []).map((c) => <tr key={c.id} className="border-t">
+          <td className="p-3 font-mono font-semibold">{c.code}<span className="block font-sans text-xs font-normal text-slate-500">{c.description}</span></td>
+          <td className="p-3">{c.discount_type === 'percentage' ? `${Number(c.discount_value)}%${c.max_discount ? ` (max ${money(c.max_discount)})` : ''}` : money(c.discount_value)}</td>
+          <td className="p-3">{money(c.minimum_order)}</td><td className="p-3">{c.used_count}{c.usage_limit ? ` / ${c.usage_limit}` : ''}</td><td className="p-3">{c.expires_at ? fmt(c.expires_at) : 'No expiry'}</td>
+          <td className="p-3"><button onClick={() => toggle(c)} className={`rounded-full px-2.5 py-1 text-xs font-semibold ${c.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>{c.is_active ? 'Active' : 'Disabled'}</button></td>
+          <td className="p-3"><button onClick={() => edit(c)} className="rounded-lg p-2 hover:bg-slate-100" aria-label="Edit coupon"><Pencil size={15} /></button></td></tr>)}
+      </tbody></table>{data && !data.coupons?.length && <p className="p-4 text-sm text-slate-500">No coupons yet.</p>}</div>
+      {form && (
+        <Modal title={editId ? 'Edit coupon' : 'New coupon'} onClose={() => setForm(null)}>
+          <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
+            <label className="text-sm">Code<input required className={`${input} uppercase`} value={form.code} onChange={(e) => set('code', e.target.value)} placeholder="EID25" /></label>
+            <label className="text-sm">Type<select className={input} value={form.discount_type} onChange={(e) => set('discount_type', e.target.value)}><option value="percentage">Percentage (%)</option><option value="fixed">Fixed amount (৳)</option></select></label>
+            <label className="text-sm">Value<input required type="number" min="0.01" step="0.01" className={input} value={form.discount_value} onChange={(e) => set('discount_value', e.target.value)} /></label>
+            <label className="text-sm">Minimum order (৳)<input type="number" min="0" className={input} value={form.minimum_order} onChange={(e) => set('minimum_order', e.target.value)} /></label>
+            {form.discount_type === 'percentage' && <label className="text-sm">Max discount (৳, optional)<input type="number" min="0" className={input} value={form.max_discount} onChange={(e) => set('max_discount', e.target.value)} /></label>}
+            <label className="text-sm">Total usage limit (blank = unlimited)<input type="number" min="1" className={input} value={form.usage_limit} onChange={(e) => set('usage_limit', e.target.value)} /></label>
+            <label className="text-sm">Uses per customer (0 = unlimited)<input type="number" min="0" className={input} value={form.per_user_limit} onChange={(e) => set('per_user_limit', e.target.value)} /></label>
+            <label className="text-sm">Starts<input type="datetime-local" className={input} value={form.starts_at} onChange={(e) => set('starts_at', e.target.value)} /></label>
+            <label className="text-sm">Expires<input type="datetime-local" className={input} value={form.expires_at} onChange={(e) => set('expires_at', e.target.value)} /></label>
+            <label className="text-sm sm:col-span-2">Description<input className={input} value={form.description} onChange={(e) => set('description', e.target.value)} /></label>
+            <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={form.is_active} onChange={(e) => set('is_active', e.target.checked)} /> Active</label>
+            <div className="flex justify-end gap-3 sm:col-span-2"><button type="button" className={btn} onClick={() => setForm(null)}>Cancel</button><button disabled={busy} className={btnPrimary}>{busy ? 'Saving…' : 'Save coupon'}</button></div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------- Inventory */
+function Inventory({ request, setError, setSuccess }) {
+  const [q, setQ] = useState(''); const [low, setLow] = useState(false); const [tab, setTab] = useState('stock');
+  const path = tab === 'stock' ? `/admin/inventory?${new URLSearchParams({ q, ...(low ? { low: '1' } : {}) })}` : '/admin/inventory/movements';
+  const [data, reload] = useLoad(request, path, setError);
+  const [adj, setAdj] = useState(null); const [busy, setBusy] = useState(false);
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    try { const r = await request(`/admin/inventory/${adj.product.id}/adjust`, { method: 'POST', body: JSON.stringify({ change: Number(adj.change), movement_type: Number(adj.change) > 0 ? adj.type : 'adjustment', note: adj.note }) }); setSuccess(`Stock updated. New quantity: ${r.stock_quantity}`); setAdj(null); reload(); } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return (
+    <div className={card}>
+      <div className="flex flex-wrap items-center gap-2">
+        {['stock', 'movements'].map((t) => <button key={t} onClick={() => setTab(t)} className={`rounded-lg px-3 py-2 text-sm font-medium ${tab === t ? 'bg-[#15372b] text-white' : 'border'}`}>{t === 'stock' ? 'Stock levels' : 'Movement history'}</button>)}
+        {tab === 'stock' && <><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or SKU" className="ml-auto rounded-lg border p-2 text-sm" /><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /> Low stock only</label></>}
+      </div>
+      <div className="mt-4 overflow-x-auto">
+        {tab === 'stock' ? (
+          <table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Product', 'SKU', 'Status', 'In stock', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+            {(data?.products || []).map((p) => <tr key={p.id} className="border-t"><td className="p-3 font-medium">{p.name}</td><td className="p-3 text-slate-500">{p.sku}</td><td className="p-3">{p.status}</td>
+              <td className={`p-3 font-semibold ${p.stock_quantity <= 5 ? 'text-red-700' : ''}`}>{p.stock_quantity}</td><td className="p-3"><button className={btn} onClick={() => setAdj({ product: p, change: '', type: 'restock', note: '' })}>Adjust</button></td></tr>)}
+          </tbody></table>
+        ) : (
+          <table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['When', 'Product', 'Type', 'Change', 'After', 'Note', 'By'].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+            {(data?.movements || []).map((m) => <tr key={m.id} className="border-t"><td className="p-3 whitespace-nowrap">{fmt(m.created_at)}</td><td className="p-3">{m.product_name}</td><td className="p-3 capitalize">{m.movement_type}</td><td className={`p-3 font-semibold ${m.quantity_change < 0 ? 'text-red-700' : 'text-emerald-700'}`}>{m.quantity_change > 0 ? '+' : ''}{m.quantity_change}</td><td className="p-3">{m.quantity_after}</td><td className="p-3 text-slate-500">{m.note}</td><td className="p-3 text-slate-500">{m.changed_by_name || '—'}</td></tr>)}
+          </tbody></table>
+        )}
+        {data && !(data.products || data.movements)?.length && <p className="p-4 text-sm text-slate-500">Nothing to show.</p>}
+      </div>
+      {adj && (
+        <Modal title={`Adjust stock · ${adj.product.name}`} onClose={() => setAdj(null)}>
+          <form onSubmit={save} className="space-y-4">
+            <p className="text-sm text-slate-600">Current stock: <strong>{adj.product.stock_quantity}</strong>. Use a positive number to add, negative to remove.</p>
+            <label className="block text-sm">Change<input required type="number" step="1" className={input} value={adj.change} onChange={(e) => setAdj({ ...adj, change: e.target.value })} /></label>
+            {Number(adj.change) > 0 && <label className="block text-sm">Reason<select className={input} value={adj.type} onChange={(e) => setAdj({ ...adj, type: e.target.value })}><option value="restock">Restock (new supply)</option><option value="adjustment">Correction</option></select></label>}
+            <label className="block text-sm">Note<input className={input} value={adj.note} onChange={(e) => setAdj({ ...adj, note: e.target.value })} placeholder="e.g. supplier delivery, damaged items" /></label>
+            <div className="flex justify-end gap-3"><button type="button" className={btn} onClick={() => setAdj(null)}>Cancel</button><button disabled={busy} className={btnPrimary}>{busy ? 'Saving…' : 'Update stock'}</button></div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- Reports */
+const iso = (d) => d.toISOString().slice(0, 10);
+function Reports({ request, setError, download }) {
+  const [range, setRange] = useState({ from: iso(new Date(Date.now() - 29 * 864e5)), to: iso(new Date()) });
+  const [data, reload] = useLoad(request, `/admin/reports/sales?from=${range.from}&to=${range.to}`, setError);
+  const t = data?.totals;
+  return (
+    <div className="space-y-5">
+      <div className={`${card} flex flex-wrap items-end gap-3`}>
+        <label className="text-sm">From<input type="date" className={input} value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
+        <label className="text-sm">To<input type="date" className={input} value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
+        <button onClick={reload} className={btnPrimary}>Apply</button>
+        <button onClick={() => download(`/admin/reports/orders.csv?from=${range.from}&to=${range.to}`, `orders_${range.from}_${range.to}.csv`)} className={`${btn} ml-auto flex items-center gap-2`}><Download size={15} /> Export orders (CSV)</button>
+      </div>
+      {t && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+            {[['Revenue', money(t.revenue)], ['Orders', t.orders], ['Avg order', money(t.avg_order_value)], ['Discounts given', money(t.discounts)], ['Cancelled/refunded', t.cancelled_orders]].map(([l, v]) => <div key={l} className={card}><p className="text-sm text-slate-500">{l}</p><p className="mt-2 text-2xl font-bold">{v}</p></div>)}
+          </div>
+          <div className="grid gap-5 xl:grid-cols-3">
+            <div className={card}><h3 className="font-semibold">Top products</h3>{data.topProducts.map((p, i) => <div key={i} className="mt-3 flex justify-between text-sm"><span>{p.product_name}</span><span>{p.units} · {money(p.revenue)}</span></div>)}{!data.topProducts.length && <p className="mt-3 text-sm text-slate-500">No data.</p>}</div>
+            <div className={card}><h3 className="font-semibold">By payment method</h3>{data.byPayment.map((p, i) => <div key={i} className="mt-3 flex justify-between text-sm"><span>{p.provider === 'sslcommerz' ? 'SSLCOMMERZ' : 'Cash on delivery'}</span><span>{p.orders} · {money(p.revenue)}</span></div>)}{!data.byPayment.length && <p className="mt-3 text-sm text-slate-500">No data.</p>}</div>
+            <div className={card}><h3 className="font-semibold">Top districts</h3>{data.byDistrict.map((p, i) => <div key={i} className="mt-3 flex justify-between text-sm"><span>{p.district || '—'}</span><span>{p.orders} · {money(p.revenue)}</span></div>)}{!data.byDistrict.length && <p className="mt-3 text-sm text-slate-500">No data.</p>}</div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- Reviews */
+function Reviews({ request, setError }) {
+  const [data, reload] = useLoad(request, '/admin/reviews', setError);
+  async function toggle(r) { try { await request(`/admin/reviews/${r.id}`, { method: 'PATCH', body: JSON.stringify({ is_visible: !r.is_visible }) }); reload(); } catch (e) { setError(e.message); } }
+  return (
+    <div className={card}><h2 className="font-semibold">Customer reviews</h2>
+      <div className="mt-4 divide-y">
+        {(data?.reviews || []).map((r) => (
+          <div key={r.id} className="flex items-start justify-between gap-4 py-3 text-sm">
+            <div className={r.is_visible ? '' : 'opacity-50'}>
+              <p className="flex items-center gap-1 font-medium">{[1, 2, 3, 4, 5].map((n) => <Star key={n} size={14} className={n <= r.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'} />)} <span className="ml-2">{r.product_name}</span></p>
+              {r.title && <p className="font-medium">{r.title}</p>}<p className="text-slate-600">{r.body}</p><p className="text-xs text-slate-500">{r.author} · {fmt(r.created_at)}</p>
+            </div>
+            <button onClick={() => toggle(r)} className={`${btn} flex items-center gap-1`}>{r.is_visible ? <><EyeOff size={14} /> Hide</> : <><Eye size={14} /> Show</>}</button>
+          </div>
+        ))}
+        {data && !data.reviews?.length && <p className="py-4 text-sm text-slate-500">No reviews yet. Customers can review products after delivery.</p>}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------ Staff */
+function Staff({ request, setError, setSuccess }) {
+  const [data, reload] = useLoad(request, '/admin/staff', setError);
+  const [form, setForm] = useState({ email: '', role_ids: [] });
+  const toggleRole = (id) => setForm((f) => ({ ...f, role_ids: f.role_ids.includes(id) ? f.role_ids.filter((x) => x !== id) : [...f.role_ids, id] }));
+  async function save(e) { e.preventDefault(); try { await request('/admin/staff', { method: 'PUT', body: JSON.stringify(form) }); setSuccess('Staff access saved'); setForm({ email: '', role_ids: [] }); reload(); } catch (err) { setError(err.message); } }
+  async function remove(u) { if (!window.confirm(`Remove admin access for ${u.email}?`)) return; try { await request(`/admin/staff/${u.id}`, { method: 'DELETE' }); setSuccess('Staff access removed'); reload(); } catch (err) { setError(err.message); } }
+  return (
+    <div className="grid gap-5 xl:grid-cols-3">
+      <div className={`${card} xl:col-span-2`}><h2 className="font-semibold">Staff accounts</h2>
+        <div className="mt-4 divide-y">{(data?.staff || []).map((u) => <div key={u.id} className="flex items-center justify-between gap-3 py-3 text-sm"><div><p className="font-medium">{u.full_name} <span className="text-xs text-slate-500">({u.role})</span></p><p className="text-xs text-slate-500">{u.email} · {u.role_keys || (u.role === 'super_admin' ? 'all permissions' : 'no permissions assigned')}</p></div>{u.role === 'admin' && <button onClick={() => remove(u)} className="rounded-lg p-2 text-red-600 hover:bg-red-50" aria-label="Remove staff"><Trash2 size={16} /></button>}</div>)}</div>
+      </div>
+      <form onSubmit={save} className={card}><h2 className="font-semibold">Add / update staff</h2>
+        <p className="mt-1 text-xs text-slate-500">The person must already have a customer account. Saving replaces their roles.</p>
+        <label className="mt-4 block text-sm">Account email<input required type="email" className={input} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+        <div className="mt-3 space-y-2">{(data?.roles || []).map((r) => <label key={r.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.role_ids.includes(r.id)} onChange={() => toggleRole(r.id)} />{r.role_name}</label>)}</div>
+        <button className={`${btnPrimary} mt-5 w-full`}>Save staff access</button>
+      </form>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------ Router */
+export function AdminExtras({ page, request, setError, setSuccess, download }) {
+  const props = { request, setError, setSuccess };
+  if (page === 'coupons') return <Coupons {...props} />;
+  if (page === 'inventory') return <Inventory {...props} />;
+  if (page === 'reports') return <Reports {...props} download={download} />;
+  if (page === 'reviews') return <Reviews {...props} />;
+  if (page === 'staff') return <Staff {...props} />;
+  return null;
+}
