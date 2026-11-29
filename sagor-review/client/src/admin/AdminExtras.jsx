@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { lockScroll } from '../lib/scrollLock.js';
+import { t } from '../lib/i18n.js';
 import { X, Plus, Pencil, Download, Star, EyeOff, Eye, Trash2 } from 'lucide-react';
 
 const money = (v) => `৳${Number(v || 0).toLocaleString('en-BD')}`;
@@ -10,14 +12,23 @@ const card = 'rounded-xl border bg-white p-5';
 
 export const EXTRA_PAGES = ['coupons', 'inventory', 'reports', 'reviews', 'staff'];
 
-function Modal({ title, onClose, children, wide }) {
+function Modal({ title, onClose, children, wide, printable }) {
+  const closeRef = useLatest(onClose);
+  useEffect(() => {
+    const unlock = lockScroll();
+    const onKey = (ev) => { if (ev.key === 'Escape') closeRef.current(); };
+    window.addEventListener('keydown', onKey);
+    return () => { unlock(); window.removeEventListener('keydown', onKey); };
+  }, [closeRef]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className={`max-h-[92vh] w-full ${wide ? 'max-w-3xl' : 'max-w-xl'} overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl`}>
-        <div className="mb-5 flex items-center justify-between">
-          <h2 className="text-xl font-semibold">{title}</h2>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 hover:bg-slate-100"><X /></button>
-        </div>
+    <div className={`fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4 ${printable ? 'print-wrap' : ''}`}>
+      <div className={`max-h-[100dvh] w-full ${wide ? 'max-w-3xl' : 'max-w-xl'} overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-4 shadow-2xl sm:max-h-[92dvh] sm:rounded-2xl sm:p-6 ${printable ? 'print-area' : ''}`}>
+        {title !== null && (
+          <div className="mb-5 flex items-center justify-between">
+            <h2 className="text-xl font-semibold">{title}</h2>
+            <button type="button" onClick={onClose} className="rounded-lg p-2 hover:bg-slate-100"><X /></button>
+          </div>
+        )}
         {children}
       </div>
     </div>
@@ -86,38 +97,109 @@ export function DashboardExtras({ data, onNavigate }) {
 }
 
 /* ------------------------------------------------------------------ Order detail */
+const STATUS_STYLE = {
+  pending: 'bg-amber-100 text-amber-800', confirmed: 'bg-sky-100 text-sky-800', processing: 'bg-indigo-100 text-indigo-800',
+  shipped: 'bg-violet-100 text-violet-800', delivered: 'bg-emerald-100 text-emerald-800', cancelled: 'bg-red-100 text-red-700', refunded: 'bg-slate-200 text-slate-700',
+  paid: 'bg-emerald-100 text-emerald-800', unpaid: 'bg-amber-100 text-amber-800', failed: 'bg-red-100 text-red-700'
+};
+const Pill = ({ value }) => <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${STATUS_STYLE[value] || 'bg-slate-100 text-slate-700'}`}>{String(value).replaceAll('_', ' ')}</span>;
+const methodName = (p) => (p === 'sslcommerz' ? 'Online (SSLCOMMERZ)' : 'Cash on delivery');
+
+// Timeline is returned newest-first. Collapse back-to-back identical entries (e.g. repeated courier refreshes).
+function dedupeEvents(events) {
+  const out = [];
+  for (const e of events) { const prev = out[out.length - 1]; if (prev && prev.status === e.status && prev.note === e.note && prev.source === e.source) { prev.repeat = (prev.repeat || 1) + 1; continue; } out.push({ ...e }); }
+  return out;
+}
+
+function InfoCard({ title, children }) {
+  return <section className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">{title}</h3><div className="space-y-0.5 text-sm">{children}</div></section>;
+}
+
 export function OrderDetailModal({ id, request, onClose }) {
-  const [d, setD] = useState(null); const [err, setErr] = useState('');
+  const [d, setD] = useState(null); const [err, setErr] = useState(''); const [showAll, setShowAll] = useState(false);
   const req = useLatest(request);
   useEffect(() => { req.current(`/admin/orders/${id}`).then(setD).catch((e) => setErr(e.message)); }, [id, req]);
-  const addr = d && (typeof d.order.shipping_address === 'string' ? JSON.parse(d.order.shipping_address) : d.order.shipping_address);
+  const o = d?.order;
+  const addr = o && (typeof o.shipping_address === 'string' ? JSON.parse(o.shipping_address) : o.shipping_address);
+  const events = d ? dedupeEvents(d.events) : [];
+  const shown = showAll ? events : events.slice(0, 5);
+  const pay = d?.payments?.[0];
+  const itemCount = d ? d.items.reduce((n, i) => n + Number(i.quantity), 0) : 0;
   return (
-    <Modal title={d ? `Order ${d.order.order_number}` : 'Order'} onClose={onClose} wide>
+    <Modal title={null} onClose={onClose} wide printable>
       {err && <p className="text-sm text-red-600">{err}</p>}
-      {!d && !err && <p className="text-sm text-slate-500">Loading…</p>}
+      {!d && !err && <p className="py-10 text-center text-sm text-slate-500">Loading order…</p>}
       {d && (
-        <div className="space-y-5 text-sm">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div><p className="text-xs uppercase text-slate-500">Customer</p><p className="font-medium">{d.order.customer_name}</p><p>{d.order.customer_phone}</p><p className="text-slate-500">{d.order.customer_email}</p></div>
-            <div><p className="text-xs uppercase text-slate-500">Deliver to</p><p>{[addr?.address_line, addr?.upazila, addr?.district, addr?.division].filter(Boolean).join(', ')}</p></div>
+        <div className="text-sm">
+          <header className="flex items-start justify-between gap-3 border-b pb-4">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Order</p>
+              <h2 className="truncate text-xl font-semibold sm:text-2xl">{o.order_number}</h2>
+              <p className="mt-1 text-xs text-slate-500">Placed {fmt(o.created_at)}</p>
+              <div className="mt-3 flex flex-wrap gap-2"><Pill value={o.order_status} />{pay && <Pill value={pay.payment_status} />}<span className="inline-block rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{methodName(pay?.provider)}</span></div>
+            </div>
+            <button type="button" onClick={onClose} className="no-print -mr-1 shrink-0 rounded-lg p-2 hover:bg-slate-100" aria-label="Close"><X /></button>
+          </header>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <InfoCard title="Customer">
+              <p className="font-semibold">{o.customer_name}</p>
+              <p><a className="text-[#15372b] underline-offset-2 hover:underline" href={`tel:${o.customer_phone}`}>{o.customer_phone}</a></p>
+              {o.customer_email && <p className="break-all text-slate-500">{o.customer_email}</p>}
+            </InfoCard>
+            <InfoCard title="Delivery address">
+              <p>{addr?.address_line}</p>
+              <p className="text-slate-500">{[addr?.upazila, addr?.district, addr?.division].filter(Boolean).join(', ')}</p>
+            </InfoCard>
           </div>
-          <table className="w-full text-left"><thead className="bg-slate-50"><tr>{['Item', 'SKU', 'Price', 'Qty', 'Total'].map((h) => <th key={h} className="p-2">{h}</th>)}</tr></thead>
-            <tbody>{d.items.map((i, k) => <tr key={k} className="border-t"><td className="p-2">{i.product_name}</td><td className="p-2 text-slate-500">{i.sku}</td><td className="p-2">{money(i.unit_price)}</td><td className="p-2">{i.quantity}</td><td className="p-2">{money(i.line_total)}</td></tr>)}</tbody></table>
-          <div className="ml-auto max-w-xs space-y-1">
-            <div className="flex justify-between"><span>Subtotal</span><span>{money(d.order.subtotal)}</span></div>
-            {Number(d.order.discount_amount) > 0 && <div className="flex justify-between text-emerald-700"><span>Discount{d.order.coupon_code ? ` (${d.order.coupon_code})` : ''}</span><span>−{money(d.order.discount_amount)}</span></div>}
-            <div className="flex justify-between"><span>Delivery</span><span>{money(d.order.shipping_fee)}</span></div>
-            <div className="flex justify-between border-t pt-1 text-base font-bold"><span>Total</span><span>{money(d.order.grand_total)}</span></div>
+
+          <section className="mt-5">
+            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Items ({itemCount})</h3>
+            <ul className="divide-y rounded-xl border border-slate-200">
+              {d.items.map((i, k) => (
+                <li key={k} className="flex items-start justify-between gap-3 p-3">
+                  <div className="min-w-0"><p className="font-medium">{i.product_name}</p><p className="text-xs text-slate-500">{i.sku} · {money(i.unit_price)} × {i.quantity}</p></div>
+                  <p className="shrink-0 font-semibold">{money(i.line_total)}</p>
+                </li>
+              ))}
+            </ul>
+            <dl className="ml-auto mt-3 w-full max-w-xs space-y-1.5">
+              <div className="flex justify-between"><dt className="text-slate-500">Subtotal</dt><dd>{money(o.subtotal)}</dd></div>
+              {Number(o.discount_amount) > 0 && <div className="flex justify-between text-emerald-700"><dt>Discount{o.coupon_code ? ` (${o.coupon_code})` : ''}</dt><dd>−{money(o.discount_amount)}</dd></div>}
+              <div className="flex justify-between"><dt className="text-slate-500">Delivery</dt><dd>{Number(o.shipping_fee) > 0 ? money(o.shipping_fee) : 'Free'}</dd></div>
+              <div className="flex justify-between rounded-lg bg-[#15372b] px-3 py-2 text-base font-bold text-white"><dt>Total</dt><dd>{money(o.grand_total)}</dd></div>
+            </dl>
+          </section>
+
+          <div className="mt-5 grid gap-3 sm:grid-cols-2">
+            <InfoCard title="Payment">
+              {d.payments.length ? d.payments.map((p, k) => <p key={k}>{methodName(p.provider)} · <span className="capitalize">{p.payment_status}</span>{p.paid_at ? <span className="block text-xs text-slate-500">Paid {fmt(p.paid_at)}</span> : null}</p>) : <p className="text-slate-500">No payment record</p>}
+            </InfoCard>
+            <InfoCard title="Courier">
+              {d.shipments.length ? d.shipments.map((s, k) => <p key={k}>{s.courier_name}<span className="block text-xs text-slate-500">{s.tracking_number || s.consignment_id} · {String(s.shipment_status).replaceAll('_', ' ')}</span></p>) : <p className="text-slate-500">Not booked yet</p>}
+            </InfoCard>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div><p className="text-xs uppercase text-slate-500">Payment</p>{d.payments.map((p, k) => <p key={k}>{p.provider === 'sslcommerz' ? 'SSLCOMMERZ' : 'Cash on delivery'} · {p.payment_status}{p.paid_at ? ` · ${fmt(p.paid_at)}` : ''}</p>)}</div>
-            <div><p className="text-xs uppercase text-slate-500">Courier</p>{d.shipments.length ? d.shipments.map((s, k) => <p key={k}>{s.courier_name} · {s.tracking_number || s.consignment_id} · {s.shipment_status}</p>) : <p className="text-slate-500">Not booked</p>}</div>
-          </div>
-          <div>
-            <p className="mb-2 text-xs uppercase text-slate-500">Timeline</p>
-            <div className="space-y-2">{d.events.map((e, k) => <div key={k} className="border-l-2 border-[#d9c69e] pl-3"><p className="font-medium capitalize">{String(e.status).replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{e.note} · {e.source} · {fmt(e.created_at)}</p></div>)}</div>
-          </div>
-          <div className="flex justify-end"><button className={btn} onClick={() => window.print()}>Print</button></div>
+
+          <section className="mt-5">
+            <h3 className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">Timeline</h3>
+            <ol className="relative ml-2 space-y-4 border-l-2 border-slate-200 pl-5">
+              {shown.map((e, k) => (
+                <li key={k} className="relative">
+                  <span className={`absolute -left-[27px] top-1 h-3 w-3 rounded-full border-2 border-white ${k === 0 ? 'bg-[#15372b] ring-2 ring-[#15372b]/25' : 'bg-slate-300'}`} />
+                  <p className="font-medium capitalize">{String(e.status).replaceAll('_', ' ')}{e.repeat > 1 && <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">×{e.repeat}</span>}</p>
+                  {e.note && <p className="text-xs text-slate-600">{e.note}</p>}
+                  <p className="text-[11px] text-slate-400">{fmt(e.created_at)} · {e.source}</p>
+                </li>
+              ))}
+            </ol>
+            {events.length > 5 && <button type="button" onClick={() => setShowAll(!showAll)} className="no-print mt-3 text-xs font-semibold text-[#94743e]">{showAll ? 'Show less' : `Show all ${events.length} updates`}</button>}
+          </section>
+
+          <footer className="no-print sticky -bottom-4 -mx-4 mt-6 flex justify-end gap-2 border-t bg-white px-4 py-3 sm:-bottom-6 sm:-mx-6 sm:px-6">
+            <button type="button" className={btn} onClick={() => window.print()}>Print</button>
+            <button type="button" className={btnPrimary} onClick={onClose}>Close</button>
+          </footer>
         </div>
       )}
     </Modal>
@@ -132,7 +214,7 @@ export function CustomerDetailModal({ id, request, onClose, onChanged, setError,
   useEffect(() => { load(); }, [load]);
   async function toggle() {
     const next = d.customer.status === 'active' ? 'suspended' : 'active';
-    if (!window.confirm(next === 'suspended' ? 'Suspend this customer? They will be blocked from ordering.' : 'Reactivate this customer?')) return;
+    if (!window.confirm(t(next === 'suspended' ? 'Suspend this customer? They will be blocked from ordering.' : 'Reactivate this customer?'))) return;
     try { await request(`/admin/customers/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status: next }) }); setSuccess(`Customer ${next}`); await load(); onChanged?.(); } catch (e) { setError(e.message); }
   }
   return (
@@ -172,7 +254,7 @@ function Coupons({ request, setError, setSuccess }) {
   return (
     <div className={card}>
       <div className="flex items-center justify-between"><h2 className="font-semibold">Coupons</h2><button onClick={() => { setEditId(null); setForm(emptyCoupon); }} className={`${btnPrimary} flex items-center gap-2`}><Plus size={15} /> New coupon</button></div>
-      <div className="mt-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Code', 'Discount', 'Min order', 'Used', 'Valid until', 'Status', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+      <div className="mt-4 overflow-x-auto"><table className="rtable w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Code', 'Discount', 'Min order', 'Used', 'Valid until', 'Status', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
         {(data?.coupons || []).map((c) => <tr key={c.id} className="border-t">
           <td className="p-3 font-mono font-semibold">{c.code}<span className="block font-sans text-xs font-normal text-slate-500">{c.description}</span></td>
           <td className="p-3">{c.discount_type === 'percentage' ? `${Number(c.discount_value)}%${c.max_discount ? ` (max ${money(c.max_discount)})` : ''}` : money(c.discount_value)}</td>
@@ -220,12 +302,12 @@ function Inventory({ request, setError, setSuccess }) {
       </div>
       <div className="mt-4 overflow-x-auto">
         {tab === 'stock' ? (
-          <table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Product', 'SKU', 'Status', 'In stock', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+          <table className="rtable w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Product', 'SKU', 'Status', 'In stock', ''].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
             {(data?.products || []).map((p) => <tr key={p.id} className="border-t"><td className="p-3 font-medium">{p.name}</td><td className="p-3 text-slate-500">{p.sku}</td><td className="p-3">{p.status}</td>
               <td className={`p-3 font-semibold ${p.stock_quantity <= 5 ? 'text-red-700' : ''}`}>{p.stock_quantity}</td><td className="p-3"><button className={btn} onClick={() => setAdj({ product: p, change: '', type: 'restock', note: '' })}>Adjust</button></td></tr>)}
           </tbody></table>
         ) : (
-          <table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['When', 'Product', 'Type', 'Change', 'After', 'Note', 'By'].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
+          <table className="rtable w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['When', 'Product', 'Type', 'Change', 'After', 'Note', 'By'].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead><tbody>
             {(data?.movements || []).map((m) => <tr key={m.id} className="border-t"><td className="p-3 whitespace-nowrap">{fmt(m.created_at)}</td><td className="p-3">{m.product_name}</td><td className="p-3 capitalize">{m.movement_type}</td><td className={`p-3 font-semibold ${m.quantity_change < 0 ? 'text-red-700' : 'text-emerald-700'}`}>{m.quantity_change > 0 ? '+' : ''}{m.quantity_change}</td><td className="p-3">{m.quantity_after}</td><td className="p-3 text-slate-500">{m.note}</td><td className="p-3 text-slate-500">{m.changed_by_name || '—'}</td></tr>)}
           </tbody></table>
         )}
@@ -304,7 +386,7 @@ function Staff({ request, setError, setSuccess }) {
   const [form, setForm] = useState({ email: '', role_ids: [] });
   const toggleRole = (id) => setForm((f) => ({ ...f, role_ids: f.role_ids.includes(id) ? f.role_ids.filter((x) => x !== id) : [...f.role_ids, id] }));
   async function save(e) { e.preventDefault(); try { await request('/admin/staff', { method: 'PUT', body: JSON.stringify(form) }); setSuccess('Staff access saved'); setForm({ email: '', role_ids: [] }); reload(); } catch (err) { setError(err.message); } }
-  async function remove(u) { if (!window.confirm(`Remove admin access for ${u.email}?`)) return; try { await request(`/admin/staff/${u.id}`, { method: 'DELETE' }); setSuccess('Staff access removed'); reload(); } catch (err) { setError(err.message); } }
+  async function remove(u) { if (!window.confirm(t(`Remove admin access for ${u.email}?`))) return; try { await request(`/admin/staff/${u.id}`, { method: 'DELETE' }); setSuccess('Staff access removed'); reload(); } catch (err) { setError(err.message); } }
   return (
     <div className="grid gap-5 xl:grid-cols-3">
       <div className={`${card} xl:col-span-2`}><h2 className="font-semibold">Staff accounts</h2>

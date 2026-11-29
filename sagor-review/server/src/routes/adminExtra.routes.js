@@ -69,7 +69,7 @@ router.get('/reports/orders.csv', requirePermission('reports.view'), async (req,
       `SELECT o.order_number, o.created_at, o.customer_name, o.customer_phone, o.order_status, COALESCE(p.provider,'') payment_method, COALESCE(p.payment_status,'') payment_status,
               o.subtotal, o.discount_amount, o.coupon_code, o.shipping_fee, o.grand_total,
               JSON_UNQUOTE(JSON_EXTRACT(o.shipping_address,'$.district')) district, s.courier_name, s.tracking_number
-       FROM orders o LEFT JOIN payments p ON p.order_id=o.id LEFT JOIN shipments s ON s.order_id=o.id
+       FROM orders o LEFT JOIN payments p ON p.id=(SELECT MAX(id) FROM payments WHERE order_id=o.id) LEFT JOIN shipments s ON s.id=(SELECT MAX(id) FROM shipments WHERE order_id=o.id)
        WHERE o.created_at >= ? AND o.created_at < DATE_ADD(?, INTERVAL 1 DAY) ORDER BY o.created_at DESC LIMIT 20000`, [from, to]);
     const cols = ['order_number', 'created_at', 'customer_name', 'customer_phone', 'order_status', 'payment_method', 'payment_status', 'subtotal', 'discount_amount', 'coupon_code', 'shipping_fee', 'grand_total', 'district', 'courier_name', 'tracking_number'];
     await log(pool, req, 'report.orders_exported', 'report', null, { from, to, rows: rows.length });

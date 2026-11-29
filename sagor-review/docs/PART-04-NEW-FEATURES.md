@@ -69,3 +69,20 @@ Everything from earlier parts is unchanged in behaviour (storefront, cart, check
 - `App.jsx` returns `<AdminApp/>` before calling hooks; this works because `/admin` is a full page load, but splitting into a router is cleaner.
 - `GET /customer/orders` runs several queries per order; fine for normal volumes, worth batching if customers have hundreds of orders.
 - Real credentials were present in the uploaded `server/.env` / `client/.env`. They are not in git, but if the ZIP was shared, rotate the JWT secret, DB password, SSLCOMMERZ and Steadfast keys.
+
+## Responsive update (phones, tablets, laptops)
+- All popups (admin product form, order details, customer detail, coupon/stock forms, storefront login and checkout) now fit any screen: they scroll inside themselves, use the dynamic viewport height (`dvh`) so phone browser bars do not hide buttons, become bottom sheets on phones, and lock the page behind them. Esc closes admin popups. The product form's Save/Cancel bar stays visible.
+- Fixed the checkout/login popup top being cut off on short screens (centred flex + overflow bug).
+- Admin tables turn into readable cards on phones (order actions such as Approve/Cancel/Ship were off-screen before). Admin sidebar scrolls on short laptop screens; phones get a section dropdown and a sign-out button.
+- Verified in headless Chromium at 360x640, 390x844, 740x360 (landscape), 768x1024, 1280x600, 1366x768: no sideways page scroll, popups inside the viewport, action buttons reachable, no JS errors (88 checks, with a mocked API).
+
+## Fix: stuck page scroll, repeated order updates, new order popup
+- **Page stopped scrolling after closing a popup:** two places each saved/restored `body.overflow`, so the page stayed locked. Replaced with one reference-counted lock (`client/src/lib/scrollLock.js`); verified the page scrolls again after closing via X, Close button and Esc.
+- **Order updates repeated many times:** every "Refresh tracking" click and every SSLCOMMERZ callback (browser redirect + IPN) added a duplicate timeline row. They are now written only when something changed, and the popup also collapses existing duplicates (shown as "×6"). The admin orders list no longer shows duplicate rows for orders with several payment/shipment records.
+- **Order details popup redesigned:** status/payment badges, customer and address cards, item list with totals, payment and courier cards, vertical timeline (latest 5, "Show all"), sticky Print / Close bar. **Print** now prints only the order, not the whole admin page.
+
+## Admin language switch (English / বাংলা)
+- A **বাংলা / English** button sits in the admin header (and on the sign-in screen). The choice is remembered in the browser.
+- Covers every admin page and popup: menu, buttons, form labels, placeholders, table headers, order summary/details, timeline, status names, reports, messages and confirm dialogs. Names, SKUs, emails, dates and other data stay as they are.
+- It translates the rendered page from a dictionary, so no logic or data changes. To translate new text or fix wording, edit `client/src/lib/i18n.bn.js`; untranslated text simply stays English.
+- Tested in headless Chromium by visiting every admin page and popup in Bangla and switching back (no Bangla left, no errors).

@@ -14,9 +14,12 @@ async function processCallback(req,res){
     let validation=null;
     if(payload.val_id && ['success','ipn'].includes(req.params.result||'success')) validation=await validateSslCommerzPayment(String(payload.val_id));
     if(validation && ['VALID','VALIDATED'].includes(validation.status) && Number(validation.amount).toFixed(2)===Number(payment.amount).toFixed(2) && validation.currency==='BDT' && validation.tran_id===tranId && Number(validation.risk_level||0)===0){
-      await pool.execute(`UPDATE payments SET payment_status='paid',paid_at=COALESCE(paid_at,NOW()) WHERE id=?`,[payment.id]);
-      await pool.execute(`UPDATE orders SET order_status=IF(order_status='pending','confirmed',order_status) WHERE id=?`,[payment.order_id]);
-      await pool.execute(`INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,'payment_paid','SSLCOMMERZ payment verified','payment_gateway')`,[payment.order_id]);
+      // The browser redirect and the IPN both arrive; only the first one should write the timeline entry.
+      if(payment.payment_status!=='paid'){
+        await pool.execute(`UPDATE payments SET payment_status='paid',paid_at=COALESCE(paid_at,NOW()) WHERE id=?`,[payment.id]);
+        await pool.execute(`UPDATE orders SET order_status=IF(order_status='pending','confirmed',order_status) WHERE id=?`,[payment.order_id]);
+        await pool.execute(`INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,'payment_paid','SSLCOMMERZ payment verified','payment_gateway')`,[payment.order_id]);
+      }
       return finish(`${env.CLIENT_ORIGIN}/?payment=success&order=${encodeURIComponent(payment.order_number)}`);
     }
     if(validation && Number(validation.risk_level||0)===1) return finish(`${env.CLIENT_ORIGIN}/?payment=review&order=${encodeURIComponent(payment.order_number)}`);

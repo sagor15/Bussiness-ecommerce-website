@@ -41,7 +41,11 @@ router.post('/orders/:id/refresh', requirePermission('orders.manage'), async (re
     const map = { pending: 'pending', delivered: 'delivered', partial_delivered: 'in_transit', in_transit: 'in_transit', picked_up: 'picked_up', cancelled: 'returned', cancelled_return: 'returned', hold: 'in_transit' };
     const status = map[raw] || 'in_transit';
     await pool.execute("UPDATE shipments SET shipment_status=?,delivered_at=IF(?='delivered',COALESCE(delivered_at,NOW()),delivered_at) WHERE id=?", [status, status, shipment.id]);
-    await pool.execute("INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,?,?,'steadfast')", [shipment.order_id, `courier_${status}`, `Steadfast status: ${raw}`]);
+    // Only record a timeline entry when the courier status actually changed (repeated refreshes used to add duplicates).
+    const [[lastEvent]] = await pool.execute("SELECT status,note FROM order_tracking_events WHERE order_id=? AND source='steadfast' ORDER BY id DESC LIMIT 1", [shipment.order_id]);
+    if (!lastEvent || lastEvent.status !== `courier_${status}` || lastEvent.note !== `Steadfast status: ${raw}`) {
+      await pool.execute("INSERT INTO order_tracking_events(order_id,status,note,source) VALUES(?,?,?,'steadfast')", [shipment.order_id, `courier_${status}`, `Steadfast status: ${raw}`]);
+    }
     if (status === 'delivered') await pool.execute("UPDATE orders SET order_status='delivered' WHERE id=? AND order_status='shipped'", [shipment.order_id]);
     res.json({ message: 'Courier tracking refreshed', status, live });
   } catch (e) { next(e); }

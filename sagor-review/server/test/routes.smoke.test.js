@@ -53,7 +53,7 @@ test('coupon validation rejects >100% and bad codes', async () => {
   assert.equal(ok.status, 201);
 });
 test('orders CSV neutralises spreadsheet formulas', async () => {
-  route(/FROM orders o LEFT JOIN payments p ON p.order_id=o.id LEFT JOIN shipments/, () => [[{ order_number: 'SV1', customer_name: '=HYPERLINK("http://x")', grand_total: 100 }]]);
+  route(/FROM orders o LEFT JOIN payments p ON p.id=/, () => [[{ order_number: 'SV1', customer_name: '=HYPERLINK("http://x")', grand_total: 100 }]]);
   const r = await call('/admin/reports/orders.csv?from=2026-01-01&to=2026-01-31', { tok: token('super_admin') });
   assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /text\/csv/);
   const text = await r.text(); assert.ok(text.includes(`"'=HYPERLINK(""http://x"")"`), text);
